@@ -20,7 +20,7 @@ This is the continuity and approval core. It does not yet submit builds to a sto
 Requires Rust 1.88 or newer. The server uses the official Rust MCP SDK and stdio transport.
 
 ```sh
-cargo install --path .
+cargo install --path . --locked
 ```
 
 For Codex, add the server to `~/.codex/config.toml`:
