@@ -1,0 +1,24 @@
+[package]
+name = "moasis-release-mcp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+description = "Chat-first app release continuity and approval MCP server"
+repository = "https://github.com/delight0517-art/moasis-release-mcp"
+readme = "README.md"
+keywords = ["mcp", "app-release", "automation", "rust"]
+categories = ["development-tools"]
+
+[[bin]]
+name = "moasis-release-mcp"
+path = "src/main.rs"
+
+[dependencies]
+fs2 = "0.4"
+rmcp = { version = "3.12.1", features = ["server", "transport-io"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
