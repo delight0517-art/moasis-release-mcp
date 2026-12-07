@@ -12,6 +12,10 @@ Every release job and every MCP feature has separate source, executable, live-cl
 
 If the connected client has a stale schema, report the executable as updated and the chat as pending MCP reconnect. Do not call the feature available in that chat and do not restart unrelated clients to force it.
 
+## Seller and completion-reply gate
+
+Before acting on a seller's message or guide, resume the exact release job, read the newest linked source and its newest attachments, record the exact URL/title/freshness/completeness and readback evidence with `release_source_review_record`, capture each distinct request as a checklist item with a source pointer, classify its risk, and preserve the current provider state. Complete safe authorized items and attach readback evidence. Mark policy-sensitive, payment, authentication, or unavailable work blocked with the exact reason; never label it done. Call `release_reply_readiness` before sending a completion reply. Readiness remains false until a source is recorded as latest, the checklist is non-empty and fully evidenced, and no approval remains pending. A blocked checklist is reported to the user for a decision, not represented as completed. Do not send a second clarification message when the existing seller reply has not resolved the material blocker.
+
 ## App release gate
 
 For each platform, store app identity, version/build, artifact hash, submission ID, review state and provider readback as distinct evidence. A submitted build is not an approved release; a released build is not proof that a separate platform updated. Save store rejection reasons verbatim in a private, access-controlled task record, then link the corrected requirement to the next preflight.

@@ -1,6 +1,9 @@
 // @moasis-feature:chat-first-release-mcp
 // @provenance:rogan-core
-use crate::state::{now_unix_secs, validate_job_id, ApprovalRequest, ReleaseJob, StateStore};
+use crate::state::{
+    now_unix_secs, validate_job_id, ApprovalRequest, ReleaseJob, ReleaseRequirement,
+    ReleaseSourceReview, StateStore,
+};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{schemars, tool, tool_router};
@@ -60,6 +63,52 @@ struct ApprovalDecisionArgs {
     prompt_id: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RequirementRecordArgs {
+    /// Stable release job identifier.
+    job_id: String,
+    /// Stable requirement identifier for this job.
+    requirement_id: String,
+    /// Source pointer such as seller-message:2026-12-07 or policy:closed-testing.
+    source_ref: String,
+    /// One concrete requested outcome extracted from the source.
+    description: String,
+    /// captured, in_progress, done, or blocked.
+    status: String,
+    /// read_only, reversible, external_write, payment, policy_sensitive, or human_input.
+    risk_class: String,
+    /// Concrete source/provider evidence; required when status is done.
+    evidence: String,
+    /// Observable blocker; required when status is blocked.
+    blocker: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct JobArgs {
+    /// Stable release job identifier.
+    job_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SourceReviewRecordArgs {
+    /// Stable release job identifier.
+    job_id: String,
+    /// Stable identifier for this reviewed source.
+    source_id: String,
+    /// Source pointer such as seller-guide:2026-12-07.
+    source_ref: String,
+    /// Exact HTTP(S) page URL or stable local policy URI.
+    url: String,
+    /// Page or document title.
+    title: String,
+    /// latest, current, or historical. At least one latest source is required before a completion reply.
+    freshness: String,
+    /// What parts and newest attachments were checked, or why the source was incomplete.
+    completeness_note: String,
+    /// Evidence locator such as a browser readback or API response reference.
+    evidence: String,
+}
+
 impl ReleaseMcp {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
@@ -78,6 +127,42 @@ impl ReleaseMcp {
 
     fn error(&self, error: impl std::fmt::Display) -> CallToolResult {
         CallToolResult::error(vec![ContentBlock::text(error.to_string())])
+    }
+
+    fn record_requirement(&self, args: RequirementRecordArgs) -> CallToolResult {
+        let requirement = ReleaseRequirement {
+            requirement_id: args.requirement_id,
+            job_id: args.job_id,
+            source_ref: args.source_ref,
+            description: args.description,
+            status: args.status,
+            risk_class: args.risk_class,
+            evidence: args.evidence,
+            blocker: args.blocker,
+            updated_at_secs: now_unix_secs(),
+        };
+        match self.store.record_requirement(requirement) {
+            Ok(item) => self.result(&item),
+            Err(error) => self.error(error),
+        }
+    }
+
+    fn record_source_review(&self, args: SourceReviewRecordArgs) -> CallToolResult {
+        let review = ReleaseSourceReview {
+            source_id: args.source_id,
+            job_id: args.job_id,
+            source_ref: args.source_ref,
+            url: args.url,
+            title: args.title,
+            freshness: args.freshness,
+            completeness_note: args.completeness_note,
+            evidence: args.evidence,
+            updated_at_secs: now_unix_secs(),
+        };
+        match self.store.record_source_review(review) {
+            Ok(item) => self.result(&item),
+            Err(error) => self.error(error),
+        }
     }
 }
 
@@ -162,6 +247,52 @@ impl ReleaseMcp {
             Ok(job)
         }) {
             Ok(job) => self.result(&job),
+            Err(error) => self.error(error),
+        }
+    }
+
+    #[tool(
+        description = "Capture one requirement from the user's request, the latest seller message/guide, or official policy. Record every distinct instruction before acting. Mark done only with concrete evidence; classify payments, external writes, policy-sensitive work, and human input."
+    )]
+    async fn release_requirement_record(
+        &self,
+        Parameters(args): Parameters<RequirementRecordArgs>,
+    ) -> CallToolResult {
+        self.record_requirement(args)
+    }
+
+    #[tool(
+        description = "Record the exact seller, store, or policy source reviewed, including freshness and whether the full page and newest attachments were read. A completion reply stays blocked until a source is explicitly recorded as latest with a readback evidence locator."
+    )]
+    async fn release_source_review_record(
+        &self,
+        Parameters(args): Parameters<SourceReviewRecordArgs>,
+    ) -> CallToolResult {
+        self.record_source_review(args)
+    }
+
+    #[tool(
+        description = "List the complete requirements extracted for one release job, with status, risk class, evidence and blockers."
+    )]
+    async fn release_requirements_list(
+        &self,
+        Parameters(args): Parameters<JobArgs>,
+    ) -> CallToolResult {
+        match self.store.list_requirements(&args.job_id) {
+            Ok(items) => self.result(&items),
+            Err(error) => self.error(error),
+        }
+    }
+
+    #[tool(
+        description = "Check whether a completion reply may be sent. Returns ready=false until the newest source is recorded as reviewed, a non-empty checklist is all done with evidence, and no approval remains pending. This checks readiness only; it does not send a message."
+    )]
+    async fn release_reply_readiness(
+        &self,
+        Parameters(args): Parameters<JobArgs>,
+    ) -> CallToolResult {
+        match self.store.reply_readiness(&args.job_id) {
+            Ok(result) => self.result(&result),
             Err(error) => self.error(error),
         }
     }

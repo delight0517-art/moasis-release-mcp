@@ -16,6 +16,10 @@ pub struct StateData {
     #[serde(default)]
     pub jobs: Vec<ReleaseJob>,
     #[serde(default)]
+    pub requirements: Vec<ReleaseRequirement>,
+    #[serde(default)]
+    pub source_reviews: Vec<ReleaseSourceReview>,
+    #[serde(default)]
     pub approvals: Vec<ApprovalRequest>,
 }
 
@@ -43,6 +47,43 @@ pub struct ApprovalRequest {
     pub status: String,
     pub decision: Option<String>,
     pub decided_at_secs: Option<u64>,
+    pub updated_at_secs: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReleaseRequirement {
+    pub requirement_id: String,
+    pub job_id: String,
+    pub source_ref: String,
+    pub description: String,
+    pub status: String,
+    pub risk_class: String,
+    pub evidence: String,
+    pub blocker: String,
+    pub updated_at_secs: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReplyReadiness {
+    pub job_id: String,
+    pub ready: bool,
+    pub checklist_recorded: bool,
+    pub latest_source_reviewed: bool,
+    pub reviewed_sources: Vec<ReleaseSourceReview>,
+    pub unresolved_requirements: Vec<ReleaseRequirement>,
+    pub pending_approval_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReleaseSourceReview {
+    pub source_id: String,
+    pub job_id: String,
+    pub source_ref: String,
+    pub url: String,
+    pub title: String,
+    pub freshness: String,
+    pub completeness_note: String,
+    pub evidence: String,
     pub updated_at_secs: u64,
 }
 
@@ -135,6 +176,168 @@ impl StateStore {
             request.decided_at_secs = Some(now);
             request.updated_at_secs = now;
             Ok(request.clone())
+        })
+    }
+
+    pub fn record_requirement(
+        &self,
+        mut requirement: ReleaseRequirement,
+    ) -> Result<ReleaseRequirement, String> {
+        validate_job_id(&requirement.job_id)?;
+        if requirement.requirement_id.trim().is_empty()
+            || requirement.requirement_id.len() > 120
+            || requirement.source_ref.trim().is_empty()
+            || requirement.description.trim().is_empty()
+        {
+            return Err("requirement_id, source_ref, and description are required".into());
+        }
+        const STATUSES: [&str; 4] = ["captured", "in_progress", "done", "blocked"];
+        if !STATUSES.contains(&requirement.status.as_str()) {
+            return Err("status must be captured, in_progress, done, or blocked".into());
+        }
+        const RISKS: [&str; 6] = [
+            "read_only",
+            "reversible",
+            "external_write",
+            "payment",
+            "policy_sensitive",
+            "human_input",
+        ];
+        if !RISKS.contains(&requirement.risk_class.as_str()) {
+            return Err("risk_class must be read_only, reversible, external_write, payment, policy_sensitive, or human_input".into());
+        }
+        if requirement.status == "done" && requirement.evidence.trim().is_empty() {
+            return Err("done requirements need concrete verification evidence".into());
+        }
+        if requirement.status == "blocked" && requirement.blocker.trim().is_empty() {
+            return Err("blocked requirements need an observable blocker".into());
+        }
+        requirement.updated_at_secs = now_unix_secs();
+
+        self.update(|state| {
+            if !state
+                .jobs
+                .iter()
+                .any(|job| job.job_id == requirement.job_id)
+            {
+                return Err(format!(
+                    "release job '{}' has not been resumed",
+                    requirement.job_id
+                ));
+            }
+            if let Some(existing) = state.requirements.iter_mut().find(|item| {
+                item.job_id == requirement.job_id
+                    && item.requirement_id == requirement.requirement_id
+            }) {
+                *existing = requirement.clone();
+            } else {
+                state.requirements.push(requirement.clone());
+            }
+            Ok(requirement)
+        })
+    }
+
+    pub fn list_requirements(&self, job_id: &str) -> Result<Vec<ReleaseRequirement>, String> {
+        validate_job_id(job_id)?;
+        self.inspect(|state| {
+            if !state.jobs.iter().any(|job| job.job_id == job_id) {
+                return Err(format!("release job '{job_id}' has not been resumed"));
+            }
+            Ok(state
+                .requirements
+                .iter()
+                .filter(|item| item.job_id == job_id)
+                .cloned()
+                .collect())
+        })
+    }
+
+    pub fn record_source_review(
+        &self,
+        mut review: ReleaseSourceReview,
+    ) -> Result<ReleaseSourceReview, String> {
+        validate_job_id(&review.job_id)?;
+        for (name, value) in [
+            ("source_id", &review.source_id),
+            ("source_ref", &review.source_ref),
+            ("url", &review.url),
+            ("title", &review.title),
+            ("completeness_note", &review.completeness_note),
+            ("evidence", &review.evidence),
+        ] {
+            if value.trim().is_empty() {
+                return Err(format!("{name} is required"));
+            }
+        }
+        if !["latest", "current", "historical"].contains(&review.freshness.as_str()) {
+            return Err("freshness must be latest, current, or historical".into());
+        }
+        review.updated_at_secs = now_unix_secs();
+        self.update(|state| {
+            if !state.jobs.iter().any(|job| job.job_id == review.job_id) {
+                return Err(format!(
+                    "release job '{}' has not been resumed",
+                    review.job_id
+                ));
+            }
+            if let Some(existing) = state
+                .source_reviews
+                .iter_mut()
+                .find(|item| item.job_id == review.job_id && item.source_id == review.source_id)
+            {
+                *existing = review.clone();
+            } else {
+                state.source_reviews.push(review.clone());
+            }
+            Ok(review)
+        })
+    }
+
+    pub fn reply_readiness(&self, job_id: &str) -> Result<ReplyReadiness, String> {
+        validate_job_id(job_id)?;
+        self.inspect(|state| {
+            if !state.jobs.iter().any(|job| job.job_id == job_id) {
+                return Err(format!("release job '{job_id}' has not been resumed"));
+            }
+            let requirements: Vec<_> = state
+                .requirements
+                .iter()
+                .filter(|item| item.job_id == job_id)
+                .cloned()
+                .collect();
+            let unresolved_requirements: Vec<_> = requirements
+                .iter()
+                .filter(|item| item.status != "done")
+                .cloned()
+                .collect();
+            let pending_approval_ids: Vec<_> = state
+                .approvals
+                .iter()
+                .filter(|item| item.job_id == job_id && item.status == "pending")
+                .map(|item| item.prompt_id.clone())
+                .collect();
+            let checklist_recorded = !requirements.is_empty();
+            let reviewed_sources: Vec<_> = state
+                .source_reviews
+                .iter()
+                .filter(|item| item.job_id == job_id)
+                .cloned()
+                .collect();
+            let latest_source_reviewed = reviewed_sources
+                .iter()
+                .any(|item| item.freshness == "latest");
+            Ok(ReplyReadiness {
+                job_id: job_id.to_string(),
+                ready: latest_source_reviewed
+                    && checklist_recorded
+                    && unresolved_requirements.is_empty()
+                    && pending_approval_ids.is_empty(),
+                checklist_recorded,
+                latest_source_reviewed,
+                reviewed_sources,
+                unresolved_requirements,
+                pending_approval_ids,
+            })
         })
     }
 
@@ -268,5 +471,77 @@ mod tests {
         let records = store.list_approvals().expect("read approval records");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].decision.as_deref(), Some("once"));
+    }
+
+    #[test]
+    fn completion_reply_stays_blocked_until_checklist_has_evidence() {
+        let directory = tempfile::tempdir().expect("temporary state directory");
+        let store = StateStore {
+            root: directory.path().join("state"),
+        };
+        store
+            .update(|state| {
+                state.jobs.push(ReleaseJob {
+                    job_id: "detox-android".into(),
+                    app: "com.isle.app".into(),
+                    platform: "android".into(),
+                    version: "1.6.3+570".into(),
+                    status: "waiting_user".into(),
+                    step: "seller-review".into(),
+                    next_action: "read newest seller instructions".into(),
+                    blocker: "seller reply pending".into(),
+                    evidence: Vec::new(),
+                    updated_at_secs: now_unix_secs(),
+                });
+                Ok(())
+            })
+            .expect("seed release job");
+
+        let mut item = ReleaseRequirement {
+            requirement_id: "closed-test-invites".into(),
+            job_id: "detox-android".into(),
+            source_ref: "seller-guide:latest-tester-list".into(),
+            description: "Use the newest tester CSV through the specified import workflow".into(),
+            status: "captured".into(),
+            risk_class: "external_write".into(),
+            evidence: String::new(),
+            blocker: String::new(),
+            updated_at_secs: now_unix_secs(),
+        };
+        store
+            .record_requirement(item.clone())
+            .expect("record seller requirement");
+        assert!(!store.reply_readiness("detox-android").unwrap().ready);
+
+        let source = ReleaseSourceReview {
+            source_id: "latest-seller-guide".into(),
+            job_id: "detox-android".into(),
+            source_ref: "seller-guide:2026-12-07".into(),
+            url: "https://example.test/latest".into(),
+            title: "Latest seller guide".into(),
+            freshness: "latest".into(),
+            completeness_note: "Read all visible sections and newest attachment list".into(),
+            evidence: "3F Browser visible-text readback".into(),
+            updated_at_secs: now_unix_secs(),
+        };
+        assert!(!store.reply_readiness("detox-android").unwrap().ready);
+        store
+            .record_source_review(source)
+            .expect("record source review");
+
+        item.status = "blocked".into();
+        item.blocker = "tester consent and compliant enrollment not verified".into();
+        store
+            .record_requirement(item.clone())
+            .expect("record blocker");
+        assert!(!store.reply_readiness("detox-android").unwrap().ready);
+
+        item.status = "done".into();
+        item.blocker.clear();
+        item.evidence = "Play Console audience readback and tester opt-in evidence".into();
+        store
+            .record_requirement(item)
+            .expect("complete with evidence");
+        assert!(store.reply_readiness("detox-android").unwrap().ready);
     }
 }
