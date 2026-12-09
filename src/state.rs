@@ -60,7 +60,22 @@ pub struct ReleaseRequirement {
     pub risk_class: String,
     pub evidence: String,
     pub blocker: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_version: Option<String>,
     pub updated_at_secs: u64,
+}
+
+// @moasis-feature:android-release-readiness
+const PLAY_PRE_SUBMIT: [&str; 2] = ["play-reviewer-access", "play-alpha-tester-roster"];
+const PLAY_PUBLISHED: &str = "play-alpha-published";
+const PLAY_TESTER_INSTALL: &str = "verify-tester-opt-in-and-install";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlayReadiness {
+    pub review_submission_ready: bool,
+    pub tester_invite_ready: bool,
+    pub tester_install_verified: bool,
+    pub missing_current_build_proof: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,6 +87,8 @@ pub struct ReplyReadiness {
     pub reviewed_sources: Vec<ReleaseSourceReview>,
     pub unresolved_requirements: Vec<ReleaseRequirement>,
     pub pending_approval_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub google_play: Option<PlayReadiness>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -215,15 +232,24 @@ impl StateStore {
         requirement.updated_at_secs = now_unix_secs();
 
         self.update(|state| {
-            if !state
+            let job = state
                 .jobs
                 .iter()
-                .any(|job| job.job_id == requirement.job_id)
+                .find(|job| job.job_id == requirement.job_id)
+                .ok_or_else(|| {
+                    format!("release job '{}' has not been resumed", requirement.job_id)
+                })?;
+            let requires_version = PLAY_PRE_SUBMIT.contains(&requirement.requirement_id.as_str())
+                || [PLAY_PUBLISHED, PLAY_TESTER_INSTALL]
+                    .contains(&requirement.requirement_id.as_str());
+            if requires_version
+                && requirement.status == "done"
+                && (job.version.trim().is_empty()
+                    || requirement.verified_version.as_deref() != Some(job.version.as_str()))
             {
-                return Err(format!(
-                    "release job '{}' has not been resumed",
-                    requirement.job_id
-                ));
+                return Err(
+                    "Google Play evidence must name the exact current checkpoint version.".into(),
+                );
             }
             if let Some(existing) = state.requirements.iter_mut().find(|item| {
                 item.job_id == requirement.job_id
@@ -296,9 +322,11 @@ impl StateStore {
     pub fn reply_readiness(&self, job_id: &str) -> Result<ReplyReadiness, String> {
         validate_job_id(job_id)?;
         self.inspect(|state| {
-            if !state.jobs.iter().any(|job| job.job_id == job_id) {
-                return Err(format!("release job '{job_id}' has not been resumed"));
-            }
+            let job = state
+                .jobs
+                .iter()
+                .find(|job| job.job_id == job_id)
+                .ok_or_else(|| format!("release job '{job_id}' has not been resumed"))?;
             let requirements: Vec<_> = state
                 .requirements
                 .iter()
@@ -326,17 +354,47 @@ impl StateStore {
             let latest_source_reviewed = reviewed_sources
                 .iter()
                 .any(|item| item.freshness == "latest");
+            let google_play = job.platform.eq_ignore_ascii_case("android").then(|| {
+                let proved = |id: &str| {
+                    !job.version.trim().is_empty()
+                        && requirements.iter().any(|item| {
+                            item.requirement_id == id
+                                && item.status == "done"
+                                && !item.evidence.trim().is_empty()
+                                && item.verified_version.as_deref() == Some(job.version.as_str())
+                        })
+                };
+                let review_submission_ready = PLAY_PRE_SUBMIT.into_iter().all(proved);
+                PlayReadiness {
+                    review_submission_ready,
+                    tester_invite_ready: review_submission_ready
+                        && proved(PLAY_PUBLISHED)
+                        && latest_source_reviewed
+                        && pending_approval_ids.is_empty(),
+                    tester_install_verified: proved(PLAY_TESTER_INSTALL),
+                    missing_current_build_proof: PLAY_PRE_SUBMIT
+                        .into_iter()
+                        .chain([PLAY_PUBLISHED, PLAY_TESTER_INSTALL])
+                        .filter(|id| !proved(id))
+                        .map(str::to_owned)
+                        .collect(),
+                }
+            });
             Ok(ReplyReadiness {
                 job_id: job_id.to_string(),
                 ready: latest_source_reviewed
                     && checklist_recorded
                     && unresolved_requirements.is_empty()
-                    && pending_approval_ids.is_empty(),
+                    && pending_approval_ids.is_empty()
+                    && google_play.as_ref().is_none_or(|play| {
+                        play.tester_invite_ready && play.tester_install_verified
+                    }),
                 checklist_recorded,
                 latest_source_reviewed,
                 reviewed_sources,
                 unresolved_requirements,
                 pending_approval_ids,
+                google_play,
             })
         })
     }
@@ -506,6 +564,7 @@ mod tests {
             risk_class: "external_write".into(),
             evidence: String::new(),
             blocker: String::new(),
+            verified_version: None,
             updated_at_secs: now_unix_secs(),
         };
         store
@@ -542,6 +601,60 @@ mod tests {
         store
             .record_requirement(item)
             .expect("complete with evidence");
-        assert!(store.reply_readiness("detox-android").unwrap().ready);
+        assert!(!store.reply_readiness("detox-android").unwrap().ready);
+        for (id, evidence) in [
+            (
+                "play-reviewer-access",
+                "Publishing Overview login-access warning cleared for this review build",
+            ),
+            (
+                "play-alpha-tester-roster",
+                "Console Alpha shows the verified CSV list selected",
+            ),
+            (
+                "play-alpha-published",
+                "Review approved and exact Alpha changes published in Publishing Overview",
+            ),
+            (
+                "verify-tester-opt-in-and-install",
+                "Registered tester confirmed both opt-in and installed build",
+            ),
+        ] {
+            let proof = ReleaseRequirement {
+                requirement_id: id.into(),
+                job_id: "detox-android".into(),
+                source_ref: "synthetic-test".into(),
+                description: id.into(),
+                status: "done".into(),
+                risk_class: "read_only".into(),
+                evidence: evidence.into(),
+                blocker: String::new(),
+                verified_version: Some("1.6.3+570".into()),
+                updated_at_secs: 0,
+            };
+            store.record_requirement(proof).unwrap();
+            let readiness = store.reply_readiness("detox-android").unwrap();
+            assert_eq!(readiness.ready, id == "verify-tester-opt-in-and-install");
+            assert_eq!(
+                readiness.google_play.unwrap().tester_invite_ready,
+                ["play-alpha-published", "verify-tester-opt-in-and-install"].contains(&id)
+            );
+        }
+        store
+            .update(|state| {
+                state.jobs[0].version = "1.6.4+575".into();
+                Ok(())
+            })
+            .unwrap();
+        let changed = store.reply_readiness("detox-android").unwrap();
+        assert!(!changed.ready);
+        assert_eq!(
+            changed
+                .google_play
+                .unwrap()
+                .missing_current_build_proof
+                .len(),
+            4
+        );
     }
 }

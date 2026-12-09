@@ -18,6 +18,18 @@ Before acting on a seller's message or guide, resume the exact release job, read
 
 ## App release gate
 
+### Google Play closed tests
+
+Run `release_reply_readiness` before review submission, tester invitation and any claim that testing is ready. Record each item with `release_requirement_record`, concrete provider or tester evidence, and the current checkpoint's exact `verified_version`.
+
+| Stage | Required readback |
+| --- | --- |
+| Review submission | `play-reviewer-access`: verify reviewer access on the actual build and check that Play Console accepts the declaration. `play-alpha-tester-roster`: verify the intended list is selected on the exact closed track. |
+| Tester invitation | `play-alpha-published`: confirm the exact Alpha changes are approved and available to testers in Play Console. A Publisher API `completed` track value, opt-in URL, or a saved draft cannot establish this. |
+| Completion reply | `verify-tester-opt-in-and-install`: receive confirmation of both web opt-in and actual installation by an eligible tester for the current build. |
+
+If the Console and Publisher API disagree on the build, reconcile them before marking any gate done. Show the reviewer-access question before attempting submission when access proof is missing. A blocked gate permits a factual progress update, with no instruction to install until the invitation gate passes.
+
 For each platform, store app identity, version/build, artifact hash, submission ID, review state and provider readback as distinct evidence. A submitted build is not an approved release; a released build is not proof that a separate platform updated. Save store rejection reasons verbatim in a private, access-controlled task record, then link the corrected requirement to the next preflight.
 
 Every write-capable adapter must show the exact action, target and consequential details to the chat before requesting user approval. Approval IDs are one-time, target-bound and consumed atomically with the guarded action. Never infer authorization from an old approval, another task, or a status message.

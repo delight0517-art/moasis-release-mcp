@@ -81,6 +81,8 @@ struct RequirementRecordArgs {
     evidence: String,
     /// Observable blocker; required when status is blocked.
     blocker: String,
+    /// Required for done Google Play gate evidence. Match the exact release job version.
+    verified_version: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -162,6 +164,7 @@ impl ReleaseMcp {
             risk_class: args.risk_class,
             evidence: args.evidence,
             blocker: args.blocker,
+            verified_version: args.verified_version,
             updated_at_secs: now_unix_secs(),
         };
         match self.store.record_requirement(requirement) {
@@ -361,6 +364,7 @@ impl ReleaseMcp {
                 risk_class: "human_input".into(),
                 blocker: "Play Console requires reviewer access details. Verify existing access or ask the user in this chat.".into(),
                 evidence: String::new(),
+                verified_version: None,
                 updated_at_secs: now_unix_secs(),
             };
             state.requirements.push(item.clone());
@@ -385,7 +389,7 @@ impl ReleaseMcp {
     }
 
     #[tool(
-        description = "Check whether a completion reply may be sent. Returns ready=false until the newest source is recorded as reviewed, a non-empty checklist is all done with evidence, and no approval remains pending. This checks readiness only; it does not send a message."
+        description = "Check release readiness before submitting, inviting a tester, or sending a completion reply. Android requires exact current-build Play Console reviewer access and selected Alpha roster before review submission, published Alpha readback before inviting, and real tester opt-in and installation before declaring completion. Returns the missing requirement IDs. This does not send a message."
     )]
     async fn release_reply_readiness(
         &self,
