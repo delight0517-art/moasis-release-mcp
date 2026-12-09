@@ -45,3 +45,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md), [RELEASE_GATES.md](RELEASE_GATES.md), an
 ## License
 
 MIT. See [LICENSE](LICENSE).
+### Google Play 심사용 접근 정보
+
+Play Console이 로그인 세부정보 누락으로 검토를 막으면, 현재 AI가
+`release_play_review_access`를 `request`로 호출합니다. 반환된 질문을 현재 채팅에서 보여 주고
+사용자가 고른 답을 같은 작업에 기록합니다. 계정 정보는 도구 인자가 아닌 Play Console에 직접 입력합니다.
+사용자가 입력 완료를 알리면 AI가 해당 앱의 게시 개요를 다시 읽고, 경고가 해소됐다는 근거를
+`release_requirement_record`에 저장합니다. 그 전까지 출시 완료 답장은 계속 차단됩니다.

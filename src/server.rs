@@ -89,6 +89,29 @@ struct JobArgs {
     job_id: String,
 }
 
+// @moasis-feature:play-reviewer-access-handoff
+#[derive(Debug, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum PlayReviewAccessAction {
+    Request,
+    AccessConfigured,
+    GuestStepsAvailable,
+    SetupNeeded,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlayReviewAccessArgs {
+    /// Existing Android release job ID.
+    job_id: String,
+    /// Numeric developer ID from the verified Play Console app URL.
+    developer_id: String,
+    /// Numeric app ID from the verified Play Console app URL.
+    app_id: String,
+    /// Request or read the handoff. Other values record the user's explicit chat answer.
+    action: PlayReviewAccessAction,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 struct SourceReviewRecordArgs {
     /// Stable release job identifier.
@@ -280,6 +303,83 @@ impl ReleaseMcp {
     ) -> CallToolResult {
         match self.store.list_requirements(&args.job_id) {
             Ok(items) => self.result(&items),
+            Err(error) => self.error(error),
+        }
+    }
+
+    #[tool(
+        description = "Handle a Google Play missing reviewer access blocker. Request returns a chat question, allowed answers and the exact Play Console page. Record only an explicit user's choice. Never pass credentials. User answers keep release completion blocked until Play Console readback is recorded through release_requirement_record."
+    )]
+    async fn release_play_review_access(
+        &self,
+        Parameters(args): Parameters<PlayReviewAccessArgs>,
+    ) -> CallToolResult {
+        const REQUIREMENT: &str = "play-reviewer-access";
+        if let Err(error) = validate_job_id(&args.job_id) {
+            return self.error(error);
+        }
+        for id in [&args.developer_id, &args.app_id] {
+            if id.is_empty() || id.len() > 24 || !id.bytes().all(|c| c.is_ascii_digit()) {
+                return self.error("Play developer ID and app ID must be numeric.");
+            }
+        }
+        let console_url = format!(
+            "https://play.google.com/console/developers/{}/app/{}/app-content/overview",
+            args.developer_id, args.app_id
+        );
+        let result = self.store.update(|state| {
+            if !state.jobs.iter().any(|job| job.job_id == args.job_id && job.platform == "android") {
+                return Err("Resume an Android release job first.".into());
+            }
+            let item = state.requirements.iter_mut().find(|item| {
+                item.job_id == args.job_id && item.requirement_id == REQUIREMENT
+            });
+            if let Some(item) = item {
+                if item.source_ref != console_url {
+                    return Err("This reviewer access request belongs to a different Play Console app.".into());
+                }
+                if item.status != "done" && args.action != PlayReviewAccessAction::Request {
+                    item.blocker = match args.action {
+                        PlayReviewAccessAction::AccessConfigured => "User says access is configured. Verify the reviewer access warning cleared in Play Console.",
+                        PlayReviewAccessAction::GuestStepsAvailable => "User says guest access is available. Verify all restricted features on the exact review build and read back the Play Console declaration.",
+                        PlayReviewAccessAction::SetupNeeded => "User needs help preparing a dedicated reviewer account or valid access instructions.",
+                        PlayReviewAccessAction::Request => unreachable!(),
+                    }.into();
+                    item.updated_at_secs = now_unix_secs();
+                }
+                return Ok(item.clone());
+            }
+            if args.action != PlayReviewAccessAction::Request {
+                return Err("Request the reviewer access handoff before recording an answer.".into());
+            }
+            let item = ReleaseRequirement {
+                requirement_id: REQUIREMENT.into(),
+                job_id: args.job_id.clone(),
+                source_ref: console_url.clone(),
+                description: "Give Google Play reviewers access to all restricted features of the exact release build.".into(),
+                status: "blocked".into(),
+                risk_class: "human_input".into(),
+                blocker: "Play Console requires reviewer access details. Verify existing access or ask the user in this chat.".into(),
+                evidence: String::new(),
+                updated_at_secs: now_unix_secs(),
+            };
+            state.requirements.push(item.clone());
+            Ok(item)
+        });
+        match result {
+            Ok(item) => self.result(&serde_json::json!({
+                "requirement": item,
+                "console_url": console_url,
+                "console_section": "앱 콘텐츠 → 로그인 세부정보",
+                "question": "심사자가 앱의 제한된 기능을 확인할 수 있는 접근 방법이 준비됐나요?",
+                "choices": {
+                    "access_configured": "Play Console에 심사용 접근 정보를 입력했어요",
+                    "guest_steps_available": "모든 기능을 확인할 수 있는 게스트 경로가 있어요",
+                    "setup_needed": "심사용 접근 방법 준비가 필요해요"
+                },
+                "credential_entry": "사용자 이름, 비밀번호, 인증 코드는 Play Console에만 입력합니다.",
+                "resume_condition": "같은 앱의 Play Console에서 경고가 사라진 것을 확인한 뒤 provider evidence로 요구사항을 완료합니다."
+            })),
             Err(error) => self.error(error),
         }
     }
