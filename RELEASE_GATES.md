@@ -30,6 +30,8 @@ Run `release_reply_readiness` before review submission, tester invitation and an
 
 If the Console and Publisher API disagree on the build, reconcile them before marking any gate done. Show the reviewer-access question before attempting submission when access proof is missing. A blocked gate permits a factual progress update, with no instruction to install until the invitation gate passes.
 
+Follow `google_play.next_step` as a conditional workflow. Reviewer access and roster evidence can be gathered independently. The server rejects publication evidence before both are verified for the current build, and rejects tester installation evidence before publication. External actions stay with their adapters and the caller's explicit authorization.
+
 For each platform, store app identity, version/build, artifact hash, submission ID, review state and provider readback as distinct evidence. A submitted build is not an approved release; a released build is not proof that a separate platform updated. Save store rejection reasons verbatim in a private, access-controlled task record, then link the corrected requirement to the next preflight.
 
 Every write-capable adapter must show the exact action, target and consequential details to the chat before requesting user approval. Approval IDs are one-time, target-bound and consumed atomically with the guarded action. Never infer authorization from an old approval, another task, or a status message.

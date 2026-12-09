@@ -75,7 +75,20 @@ pub struct PlayReadiness {
     pub review_submission_ready: bool,
     pub tester_invite_ready: bool,
     pub tester_install_verified: bool,
+    pub next_step: String,
     pub missing_current_build_proof: Vec<String>,
+}
+
+// @moasis-feature:ordered-play-release-workflow
+fn current_build_proof(requirements: &[ReleaseRequirement], job: &ReleaseJob, id: &str) -> bool {
+    !job.version.trim().is_empty()
+        && requirements.iter().any(|item| {
+            item.job_id == job.job_id
+                && item.requirement_id == id
+                && item.status == "done"
+                && !item.evidence.trim().is_empty()
+                && item.verified_version.as_deref() == Some(job.version.as_str())
+        })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -251,6 +264,26 @@ impl StateStore {
                     "Google Play evidence must name the exact current checkpoint version.".into(),
                 );
             }
+            if requirement.status == "done" {
+                let predecessors: &[&str] = match requirement.requirement_id.as_str() {
+                    PLAY_PUBLISHED => &PLAY_PRE_SUBMIT,
+                    PLAY_TESTER_INSTALL => {
+                        &[PLAY_PRE_SUBMIT[0], PLAY_PRE_SUBMIT[1], PLAY_PUBLISHED]
+                    }
+                    _ => &[],
+                };
+                let missing: Vec<_> = predecessors
+                    .iter()
+                    .copied()
+                    .filter(|id| !current_build_proof(&state.requirements, job, id))
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "Google Play workflow blocked by missing current-build evidence: {}",
+                        missing.join(", ")
+                    ));
+                }
+            }
             if let Some(existing) = state.requirements.iter_mut().find(|item| {
                 item.job_id == requirement.job_id
                     && item.requirement_id == requirement.requirement_id
@@ -355,23 +388,29 @@ impl StateStore {
                 .iter()
                 .any(|item| item.freshness == "latest");
             let google_play = job.platform.eq_ignore_ascii_case("android").then(|| {
-                let proved = |id: &str| {
-                    !job.version.trim().is_empty()
-                        && requirements.iter().any(|item| {
-                            item.requirement_id == id
-                                && item.status == "done"
-                                && !item.evidence.trim().is_empty()
-                                && item.verified_version.as_deref() == Some(job.version.as_str())
-                        })
-                };
+                let proved = |id: &str| current_build_proof(&requirements, job, id);
                 let review_submission_ready = PLAY_PRE_SUBMIT.into_iter().all(proved);
+                let tester_invite_ready = review_submission_ready
+                    && proved(PLAY_PUBLISHED)
+                    && latest_source_reviewed
+                    && pending_approval_ids.is_empty();
+                let tester_install_verified = tester_invite_ready && proved(PLAY_TESTER_INSTALL);
+                let next_step = if !review_submission_ready {
+                    "verify_reviewer_access_and_alpha_roster"
+                } else if !proved(PLAY_PUBLISHED) {
+                    "submit_exact_build_or_wait_for_publication"
+                } else if !tester_invite_ready {
+                    "resolve_source_review_or_pending_approval"
+                } else if !tester_install_verified {
+                    "verify_registered_tester_opt_in_and_install"
+                } else {
+                    "evaluate_completion_reply"
+                };
                 PlayReadiness {
                     review_submission_ready,
-                    tester_invite_ready: review_submission_ready
-                        && proved(PLAY_PUBLISHED)
-                        && latest_source_reviewed
-                        && pending_approval_ids.is_empty(),
-                    tester_install_verified: proved(PLAY_TESTER_INSTALL),
+                    tester_invite_ready,
+                    tester_install_verified,
+                    next_step: next_step.into(),
                     missing_current_build_proof: PLAY_PRE_SUBMIT
                         .into_iter()
                         .chain([PLAY_PUBLISHED, PLAY_TESTER_INSTALL])
@@ -602,7 +641,7 @@ mod tests {
             .record_requirement(item)
             .expect("complete with evidence");
         assert!(!store.reply_readiness("detox-android").unwrap().ready);
-        for (id, evidence) in [
+        let steps = [
             (
                 "play-reviewer-access",
                 "Publishing Overview login-access warning cleared for this review build",
@@ -619,7 +658,8 @@ mod tests {
                 "verify-tester-opt-in-and-install",
                 "Registered tester confirmed both opt-in and installed build",
             ),
-        ] {
+        ];
+        for (id, evidence) in [steps[3], steps[2]].into_iter().chain(steps) {
             let proof = ReleaseRequirement {
                 requirement_id: id.into(),
                 job_id: "detox-android".into(),
@@ -632,6 +672,27 @@ mod tests {
                 verified_version: Some("1.6.3+570".into()),
                 updated_at_secs: 0,
             };
+            if id == "verify-tester-opt-in-and-install"
+                && !store
+                    .reply_readiness("detox-android")
+                    .unwrap()
+                    .google_play
+                    .unwrap()
+                    .tester_invite_ready
+                || id == "play-alpha-published"
+                    && !store
+                        .reply_readiness("detox-android")
+                        .unwrap()
+                        .google_play
+                        .unwrap()
+                        .review_submission_ready
+            {
+                assert!(store
+                    .record_requirement(proof)
+                    .unwrap_err()
+                    .contains("missing current-build evidence"));
+                continue;
+            }
             store.record_requirement(proof).unwrap();
             let readiness = store.reply_readiness("detox-android").unwrap();
             assert_eq!(readiness.ready, id == "verify-tester-opt-in-and-install");
