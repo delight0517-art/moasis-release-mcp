@@ -32,6 +32,8 @@ If the Console and Publisher API disagree on the build, reconcile them before ma
 
 Follow `google_play.next_step` as a conditional workflow. Reviewer access and roster evidence can be gathered independently. The server rejects publication evidence before both are verified for the current build, and rejects tester installation evidence before publication. External actions stay with their adapters and the caller's explicit authorization.
 
+The same Rust state transition rules run on macOS, Windows and Linux. CI runs the same persisted-state regression suite on all three hosts. An unavailable provider adapter keeps its stage waiting for evidence. State is local to each MCP server: when moving a job across hosts, load the app, build and evidence through the shared checkpoint or use the same MCP server before proceeding.
+
 For each platform, store app identity, version/build, artifact hash, submission ID, review state and provider readback as distinct evidence. A submitted build is not an approved release; a released build is not proof that a separate platform updated. Save store rejection reasons verbatim in a private, access-controlled task record, then link the corrected requirement to the next preflight.
 
 Every write-capable adapter must show the exact action, target and consequential details to the chat before requesting user approval. Approval IDs are one-time, target-bound and consumed atomically with the guarded action. Never infer authorization from an old approval, another task, or a status message.

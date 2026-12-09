@@ -659,7 +659,7 @@ mod tests {
                 "Registered tester confirmed both opt-in and installed build",
             ),
         ];
-        for (id, evidence) in [steps[3], steps[2]].into_iter().chain(steps) {
+        for (index, (id, evidence)) in [steps[3], steps[2]].into_iter().chain(steps).enumerate() {
             let proof = ReleaseRequirement {
                 requirement_id: id.into(),
                 job_id: "detox-android".into(),
@@ -672,21 +672,7 @@ mod tests {
                 verified_version: Some("1.6.3+570".into()),
                 updated_at_secs: 0,
             };
-            if id == "verify-tester-opt-in-and-install"
-                && !store
-                    .reply_readiness("detox-android")
-                    .unwrap()
-                    .google_play
-                    .unwrap()
-                    .tester_invite_ready
-                || id == "play-alpha-published"
-                    && !store
-                        .reply_readiness("detox-android")
-                        .unwrap()
-                        .google_play
-                        .unwrap()
-                        .review_submission_ready
-            {
+            if index < 2 {
                 assert!(store
                     .record_requirement(proof)
                     .unwrap_err()
@@ -694,11 +680,25 @@ mod tests {
                 continue;
             }
             store.record_requirement(proof).unwrap();
-            let readiness = store.reply_readiness("detox-android").unwrap();
+            // A new MCP process must reach the same decision from persisted evidence.
+            let reopened = StateStore {
+                root: store.root.clone(),
+            };
+            let readiness = reopened.reply_readiness("detox-android").unwrap();
             assert_eq!(readiness.ready, id == "verify-tester-opt-in-and-install");
+            let play = readiness.google_play.unwrap();
             assert_eq!(
-                readiness.google_play.unwrap().tester_invite_ready,
+                play.tester_invite_ready,
                 ["play-alpha-published", "verify-tester-opt-in-and-install"].contains(&id)
+            );
+            assert_eq!(
+                play.next_step,
+                match id {
+                    "play-reviewer-access" => "verify_reviewer_access_and_alpha_roster",
+                    "play-alpha-tester-roster" => "submit_exact_build_or_wait_for_publication",
+                    "play-alpha-published" => "verify_registered_tester_opt_in_and_install",
+                    _ => "evaluate_completion_reply",
+                }
             );
         }
         store
@@ -707,7 +707,11 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let changed = store.reply_readiness("detox-android").unwrap();
+        let changed = StateStore {
+            root: store.root.clone(),
+        }
+        .reply_readiness("detox-android")
+        .unwrap();
         assert!(!changed.ready);
         assert_eq!(
             changed
