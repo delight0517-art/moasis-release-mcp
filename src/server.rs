@@ -91,6 +91,21 @@ struct JobArgs {
     job_id: String,
 }
 
+// @moasis-feature:verified-macos-mcp-delivery
+#[derive(Debug, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum DeliveryMode {
+    CheckCi,
+    Install,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeliveryArgs {
+    /// Use install only for a user-authorized local M-Oasis MCP update.
+    mode: DeliveryMode,
+}
+
 // @moasis-feature:play-reviewer-access-handoff
 #[derive(Debug, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -306,6 +321,53 @@ impl ReleaseMcp {
     ) -> CallToolResult {
         match self.store.list_requirements(&args.job_id) {
             Ok(items) => self.result(&items),
+            Err(error) => self.error(error),
+        }
+    }
+
+    #[tool(
+        description = "Check Linux/macOS/Windows CI for the configured Release MCP checkout, or run its guarded Mac installer after user authorization. Checks the exact mainline commit. Failed CI or insufficient Space Keeper capacity stops before installation. This does not restart the connected MCP client."
+    )]
+    async fn release_macos_delivery(
+        &self,
+        Parameters(args): Parameters<DeliveryArgs>,
+    ) -> CallToolResult {
+        let Some(checkout) = std::env::var_os("MOASIS_RELEASE_MCP_DELIVERY_CHECKOUT") else {
+            return self
+                .error("Configure MOASIS_RELEASE_MCP_DELIVERY_CHECKOUT on this server first.");
+        };
+        if args.mode == DeliveryMode::Install && !cfg!(target_os = "macos") {
+            return self.error("Local installation is macOS only.");
+        }
+        let checkout = std::path::PathBuf::from(checkout);
+        if !checkout.is_absolute() {
+            return self.error("The configured delivery checkout must be an absolute path.");
+        }
+        let result = tokio::task::spawn_blocking(move || {
+            let mut command = std::process::Command::new("python3");
+            command
+                .arg(checkout.join("scripts/deliver-macos.py"))
+                .current_dir(checkout);
+            if args.mode == DeliveryMode::CheckCi {
+                command.arg("--ci-only");
+            }
+            command.output()
+        })
+        .await;
+        match result {
+            Ok(Ok(output)) if output.status.success() => self.result(&serde_json::json!({
+                "delivery_receipt": String::from_utf8_lossy(&output.stdout),
+            })),
+            Ok(Ok(output)) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                self.error(
+                    stderr
+                        .lines()
+                        .last()
+                        .unwrap_or("Verified delivery stopped."),
+                )
+            }
+            Ok(Err(error)) => self.error(error),
             Err(error) => self.error(error),
         }
     }
