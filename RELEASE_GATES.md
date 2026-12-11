@@ -22,9 +22,11 @@ Before acting on a seller's message or guide, resume the exact release job, read
 
 Run `release_reply_readiness` before review submission, tester invitation and any claim that testing is ready. Record each item with `release_requirement_record`, concrete provider or tester evidence, and the current checkpoint's exact `verified_version`.
 
+Before Google Play review submission, complete `play-sensitive-data-disclosure-consent` for the exact current build. Inspect Android permissions, native bridges, app code, SDKs and background jobs for personal or sensitive data access, collection, use and sharing. When disclosure is required, verify that the app itself presents a prominent disclosure during normal use, identifies the data, purpose and recipients, and does so before requesting runtime permissions or accessing the data. Verify that access is gated on a clear affirmative consent action; dismissing or leaving the disclosure must not count as consent. Reconcile the implementation with Play Console's Data safety answers. If the app has no such flows, record the source audit evidence supporting that conclusion. Never mark this requirement done from a privacy-policy link alone, a permission prompt, a screenshot of a draft, or a previous build's evidence.
+
 | Stage | Required readback |
 | --- | --- |
-| Review submission | `play-reviewer-access`: verify reviewer access on the actual build and check that Play Console accepts the declaration. `play-alpha-tester-roster`: verify the intended list is selected on the exact closed track. |
+| Review submission | `play-reviewer-access`: verify reviewer access on the actual build and check that Play Console accepts the declaration. `play-alpha-tester-roster`: verify the intended list is selected on the exact closed track. `play-sensitive-data-disclosure-consent`: audit exact-build sensitive-data flows, in-app prominent disclosure, affirmative consent before access, and matching Data safety answers. |
 | Tester invitation | `play-alpha-published`: confirm the exact Alpha changes are approved and available to testers in Play Console. A Publisher API `completed` track value, opt-in URL, or a saved draft cannot establish this. |
 | Completion reply | `verify-tester-opt-in-and-install`: receive confirmation of both web opt-in and actual installation by an eligible tester for the current build. |
 

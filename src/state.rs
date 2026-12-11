@@ -66,7 +66,11 @@ pub struct ReleaseRequirement {
 }
 
 // @moasis-feature:android-release-readiness
-const PLAY_PRE_SUBMIT: [&str; 2] = ["play-reviewer-access", "play-alpha-tester-roster"];
+const PLAY_PRE_SUBMIT: [&str; 3] = [
+    "play-reviewer-access",
+    "play-alpha-tester-roster",
+    "play-sensitive-data-disclosure-consent",
+];
 const PLAY_PUBLISHED: &str = "play-alpha-published";
 const PLAY_TESTER_INSTALL: &str = "verify-tester-opt-in-and-install";
 
@@ -395,8 +399,12 @@ impl StateStore {
                     && latest_source_reviewed
                     && pending_approval_ids.is_empty();
                 let tester_install_verified = tester_invite_ready && proved(PLAY_TESTER_INSTALL);
-                let next_step = if !review_submission_ready {
-                    "verify_reviewer_access_and_alpha_roster"
+                let next_step = if !proved(PLAY_PRE_SUBMIT[0]) {
+                    "verify_reviewer_access"
+                } else if !proved(PLAY_PRE_SUBMIT[1]) {
+                    "verify_alpha_tester_roster"
+                } else if !proved(PLAY_PRE_SUBMIT[2]) {
+                    "verify_sensitive_data_disclosure_and_consent"
                 } else if !proved(PLAY_PUBLISHED) {
                     "submit_exact_build_or_wait_for_publication"
                 } else if !tester_invite_ready {
@@ -651,6 +659,10 @@ mod tests {
                 "Console Alpha shows the verified CSV list selected",
             ),
             (
+                "play-sensitive-data-disclosure-consent",
+                "Exact build source audit confirms sensitive data flows are disclosed in normal in-app use, affirmative consent precedes permission/data access, and the Play Data safety answers match the implementation",
+            ),
+            (
                 "play-alpha-published",
                 "Review approved and exact Alpha changes published in Publishing Overview",
             ),
@@ -659,7 +671,7 @@ mod tests {
                 "Registered tester confirmed both opt-in and installed build",
             ),
         ];
-        for (index, (id, evidence)) in [steps[3], steps[2]].into_iter().chain(steps).enumerate() {
+        for (index, (id, evidence)) in [steps[4], steps[3]].into_iter().chain(steps).enumerate() {
             let proof = ReleaseRequirement {
                 requirement_id: id.into(),
                 job_id: "detox-android".into(),
@@ -694,8 +706,13 @@ mod tests {
             assert_eq!(
                 play.next_step,
                 match id {
-                    "play-reviewer-access" => "verify_reviewer_access_and_alpha_roster",
-                    "play-alpha-tester-roster" => "submit_exact_build_or_wait_for_publication",
+                    "play-reviewer-access" => "verify_alpha_tester_roster",
+                    "play-alpha-tester-roster" => {
+                        "verify_sensitive_data_disclosure_and_consent"
+                    }
+                    "play-sensitive-data-disclosure-consent" => {
+                        "submit_exact_build_or_wait_for_publication"
+                    }
                     "play-alpha-published" => "verify_registered_tester_opt_in_and_install",
                     _ => "evaluate_completion_reply",
                 }
@@ -719,7 +736,7 @@ mod tests {
                 .unwrap()
                 .missing_current_build_proof
                 .len(),
-            4
+            5
         );
     }
 }

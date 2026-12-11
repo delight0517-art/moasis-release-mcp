@@ -451,7 +451,7 @@ impl ReleaseMcp {
     }
 
     #[tool(
-        description = "Check release readiness before submitting, inviting a tester, or sending a completion reply. Android requires exact current-build Play Console reviewer access and selected Alpha roster before review submission, published Alpha readback before inviting, and real tester opt-in and installation before declaring completion. Returns the missing requirement IDs. This does not send a message."
+        description = "Check release readiness before submitting, inviting a tester, or sending a completion reply. Android requires exact current-build Play Console reviewer access, selected Alpha roster, and a sensitive-data disclosure/affirmative-consent and Data safety evidence gate before review submission; published Alpha readback before inviting; and real tester opt-in and installation before declaring completion. Returns the missing requirement IDs. This does not send a message."
     )]
     async fn release_reply_readiness(
         &self,

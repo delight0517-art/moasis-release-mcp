@@ -8,7 +8,7 @@ An open-source Rust MCP server for chat-first app-release work. It gives an AI c
 - `release_job_checkpoint` saves status, version, next action, blocker and short evidence notes.
 - `release_requirement_record` and `release_requirements_list` capture every user, seller, and policy ask as an evidence-tracked checklist.
 - `release_source_review_record` records the exact source, freshness, full-page/newest-attachment review and readback evidence.
-- `release_reply_readiness` blocks a completion reply until the newest source is recorded, every checklist item is done with evidence, and approvals are resolved.
+- `release_reply_readiness` blocks Android review readiness until exact-build reviewer access, Alpha roster, and sensitive-data disclosure/consent/Data safety evidence are verified; it also blocks completion replies until the newest source is recorded, every checklist item is done with evidence, and approvals are resolved.
 - `approval_request` records a specific proposed action as pending.
 - `approval_list` returns the saved approval records.
 - `approval_approve_once` approves only the exact existing pending ID, once. It refuses unknown or already-decided IDs and does not execute the action.
